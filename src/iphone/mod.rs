@@ -1,3 +1,3 @@
 pub mod device;
-pub mod photos;
+pub mod content;
 pub mod wpd;

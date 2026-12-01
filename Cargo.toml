@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1"
 windows = { version = "0.58", features = [
     "Win32_System_Com",
+    "Win32_Foundation",
     "Win32_Devices_PortableDevices",
     "Win32_UI_Shell_PropertiesSystem"
 ] }

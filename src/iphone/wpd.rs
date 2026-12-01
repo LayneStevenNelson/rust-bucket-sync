@@ -9,7 +9,6 @@ use windows::{
         System::Com::{
             CoCreateInstance,
             CoInitializeEx,
-            CoUninitialize,
             CLSCTX_INPROC_SERVER,
             COINIT_APARTMENTTHREADED,
         },
