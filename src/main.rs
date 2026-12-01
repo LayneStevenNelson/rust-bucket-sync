@@ -43,6 +43,10 @@ pub struct Cli {
     /// Rename copied files using creation date (YYYY-MMM-DD_HH-MM-SS.ext)
     #[arg(long, default_value_t = false)]
     pub rename: bool,
+
+    /// Skip copying if the target filename already exists in the output directory
+    #[arg(long, default_value_t = false)]
+    pub no_duplicate: bool,
 }
 
 fn main() -> Result<()> {

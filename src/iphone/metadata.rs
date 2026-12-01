@@ -6,22 +6,32 @@ use std::path::{Path, PathBuf};
 
 /// Builds the final destination path, formatting by date if `rename` is true
 /// and appending `_1`, `_2`, etc. if a file with that name already exists.
+pub enum DestinationAction {
+    Write(PathBuf),
+    SkipExisting(PathBuf),
+}
+
 pub fn resolve_destination_path(
     output_dir: &Path,
     part_path: Option<&Path>,
     original_name: &str,
     wpd_date: Option<&str>,
     rename: bool,
-) -> PathBuf {
+    no_duplicate: bool,
+) -> DestinationAction {
     let base_filename = if rename {
         build_renamed_filename(part_path, original_name, wpd_date)
     } else {
         original_name.to_string()
     };
 
-    ensure_unique_path(output_dir, &base_filename)
-}
+    let candidate = output_dir.join(&base_filename);
+    if no_duplicate && candidate.exists() {
+        return DestinationAction::SkipExisting(candidate);
+    }
 
+    DestinationAction::Write(ensure_unique_path(output_dir, &base_filename))
+}
 fn build_renamed_filename(
     part_path: Option<&Path>,
     original_name: &str,
@@ -101,3 +111,5 @@ fn ensure_unique_path(output_dir: &Path, filename: &str) -> PathBuf {
         counter += 1;
     }
 }
+
+

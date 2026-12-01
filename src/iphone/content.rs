@@ -15,7 +15,7 @@ use windows::{
     },
 };
 
-
+use crate::iphone::metadata::{resolve_destination_path, DestinationAction};
 use crate::models::device::IphoneDevice;
 use crate::{Cli, SyncMode};
 
@@ -116,7 +116,14 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
         } else {
             let resources = content.Transfer()?;
             for item in &matched_items {
-                execute_copy(&resources, item, &cli.output, cli.dry_run, cli.rename)?;
+                execute_copy(
+                    &resources,
+                    item,
+                    &cli.output,
+                    cli.dry_run,
+                    cli.rename,
+                    cli.no_duplicate,
+                )?;
             }
         }
 
@@ -256,19 +263,33 @@ fn execute_copy(
     output_dir: &Path,
     dry_run: bool,
     rename: bool,
+    no_duplicate: bool,
 ) -> Result<()> {
-    if dry_run {
-        let preview_dest = crate::iphone::metadata::resolve_destination_path(
-            output_dir,
-            None,
-            &item.original_name,
-            item.date_created.as_deref(),
-            rename,
-        );
+    // 1. Pre-check before streaming (catches dry runs, non-renamed files, and WPD-dated files)
+    let pre_check = resolve_destination_path(
+        output_dir,
+        None,
+        &item.original_name,
+        item.date_created.as_deref(),
+        rename,
+        no_duplicate,
+    );
+
+    if let DestinationAction::SkipExisting(existing_path) = &pre_check {
         println!(
-            "[DRY RUN] Would copy '{}' ({} bytes) -> {:?}",
-            item.original_name, item.size, preview_dest
+            "Skipping '{}': already exists at {:?}",
+            item.original_name, existing_path
         );
+        return Ok(());
+    }
+
+    if dry_run {
+        if let DestinationAction::Write(preview_dest) = pre_check {
+            println!(
+                "[DRY RUN] Would copy '{}' ({} bytes) -> {:?}",
+                item.original_name, item.size, preview_dest
+            );
+        }
         return Ok(());
     }
 
@@ -341,24 +362,37 @@ fn execute_copy(
         );
     }
 
-    let dest_path = crate::iphone::metadata::resolve_destination_path(
+    // 2. Final resolution using EXIF DateTimeOriginal from the downloaded .part file
+    let final_action = resolve_destination_path(
         output_dir,
         Some(&part_path),
         &item.original_name,
         item.date_created.as_deref(),
         rename,
+        no_duplicate,
     );
 
-    fs::rename(&part_path, &dest_path)
-        .with_context(|| format!("Failed to rename {:?} to {:?}", part_path, dest_path))?;
-
-    println!(
-        "Verified & saved: {:?} ({} bytes)",
-        dest_path, total_written
-    );
+    match final_action {
+        DestinationAction::SkipExisting(existing_path) => {
+            let _ = fs::remove_file(&part_path);
+            println!(
+                "Skipping '{}': EXIF target already exists at {:?}",
+                item.original_name, existing_path
+            );
+        }
+        DestinationAction::Write(dest_path) => {
+            fs::rename(&part_path, &dest_path)
+                .with_context(|| format!("Failed to rename {:?} to {:?}", part_path, dest_path))?;
+            println!(
+                "Verified & saved: {:?} ({} bytes)",
+                dest_path, total_written
+            );
+        }
+    }
 
     Ok(())
 }
+
 
 fn read_string_property(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
