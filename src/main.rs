@@ -39,6 +39,10 @@ pub struct Cli {
     /// Also delete from iPhone when using --mode single (ignored if --dry-run is set)
     #[arg(long, default_value_t = false)]
     pub delete: bool,
+
+    /// Rename copied files using creation date (YYYY-MMM-DD_HH-MM-SS.ext)
+    #[arg(long, default_value_t = false)]
+    pub rename: bool,
 }
 
 fn main() -> Result<()> {

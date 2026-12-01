@@ -15,15 +15,19 @@ use windows::{
     },
 };
 
+
 use crate::models::device::IphoneDevice;
 use crate::{Cli, SyncMode};
+
 
 #[derive(Debug, Clone)]
 pub struct MediaItem {
     pub object_id: String,
     pub original_name: String,
     pub size: u64,
+    pub date_created: Option<String>,
 }
+
 
 struct ScanProgress {
     folders_scanned: usize,
@@ -85,6 +89,8 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
         keys_to_read.Add(&WPD_OBJECT_ORIGINAL_FILE_NAME)?;
         keys_to_read.Add(&WPD_OBJECT_NAME)?;
         keys_to_read.Add(&WPD_OBJECT_SIZE)?;
+        keys_to_read.Add(&WPD_OBJECT_DATE_CREATED)?;
+
 
         let target_file = cli.file.as_deref();
         let stop_on_first = cli.mode == SyncMode::Single;
@@ -110,7 +116,7 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
         } else {
             let resources = content.Transfer()?;
             for item in &matched_items {
-                execute_copy(&resources, item, &cli.output, cli.dry_run)?;
+                execute_copy(&resources, item, &cli.output, cli.dry_run, cli.rename)?;
             }
         }
 
@@ -214,11 +220,14 @@ fn scan_recursive(
                                 .GetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE)
                                 .unwrap_or(0)
                         };
+                        let date_created =
+                            read_string_property(&values, &WPD_OBJECT_DATE_CREATED);
 
                         matched_items.push(MediaItem {
                             object_id: id_str,
                             original_name: name,
                             size,
+                            date_created,
                         });
 
                         if stop_on_first {
@@ -240,18 +249,25 @@ fn scan_recursive(
     Ok(())
 }
 
+
 fn execute_copy(
     resources: &IPortableDeviceResources,
     item: &MediaItem,
     output_dir: &Path,
     dry_run: bool,
+    rename: bool,
 ) -> Result<()> {
-    let dest_path = output_dir.join(&item.original_name);
-
     if dry_run {
+        let preview_dest = crate::iphone::metadata::resolve_destination_path(
+            output_dir,
+            None,
+            &item.original_name,
+            item.date_created.as_deref(),
+            rename,
+        );
         println!(
             "[DRY RUN] Would copy '{}' ({} bytes) -> {:?}",
-            item.original_name, item.size, dest_path
+            item.original_name, item.size, preview_dest
         );
         return Ok(());
     }
@@ -280,7 +296,7 @@ fn execute_copy(
     let buf_len = if optimal_buffer_size > 0 {
         optimal_buffer_size as usize
     } else {
-        262_144 // 256 KB fallback buffer
+        262_144
     };
 
     let mut buffer = vec![0u8; buf_len];
@@ -314,7 +330,6 @@ fn execute_copy(
     out_file.sync_all()?;
     drop(out_file);
 
-    // Verify copied size matches expected WPD_OBJECT_SIZE
     let disk_size = fs::metadata(&part_path)?.len();
     if item.size > 0 && disk_size != item.size {
         let _ = fs::remove_file(&part_path);
@@ -325,6 +340,14 @@ fn execute_copy(
             disk_size
         );
     }
+
+    let dest_path = crate::iphone::metadata::resolve_destination_path(
+        output_dir,
+        Some(&part_path),
+        &item.original_name,
+        item.date_created.as_deref(),
+        rename,
+    );
 
     fs::rename(&part_path, &dest_path)
         .with_context(|| format!("Failed to rename {:?} to {:?}", part_path, dest_path))?;
