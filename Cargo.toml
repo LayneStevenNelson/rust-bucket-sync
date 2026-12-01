@@ -5,9 +5,11 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
 windows = { version = "0.58", features = [
     "Win32_System_Com",
     "Win32_Foundation",
     "Win32_Devices_PortableDevices",
+    "Win32_System_Com_StructuredStorage",
     "Win32_UI_Shell_PropertiesSystem"
 ] }

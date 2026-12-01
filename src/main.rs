@@ -1,36 +1,72 @@
 mod iphone;
 mod models;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
+use clap::{Parser, ValueEnum};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SyncMode {
+    /// Copy selected or new files without deleting from iPhone
+    Copy,
+    /// Copy new files and reconcile existing ones on PC without deleting
+    Sync,
+    /// Copy files, verify integrity on PC, then delete from iPhone
+    Transfer,
+    /// Process a single specified file (great for testing)
+    Single,
+}
+
+#[derive(Parser, Debug)]
+#[command(name = "rust-bucket-sync", about = "Sync and transfer photos from iPhone to PC")]
+pub struct Cli {
+    /// Operation mode
+    #[arg(long, value_enum, default_value_t = SyncMode::Single)]
+    pub mode: SyncMode,
+
+    /// Destination directory on PC
+    #[arg(short, long, default_value = "./output")]
+    pub output: PathBuf,
+
+    /// Target a specific filename on the iPhone (required for --mode single, optional filter otherwise)
+    #[arg(short, long)]
+    pub file: Option<String>,
+
+    /// Simulate the run without writing or deleting files
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
+
+    /// Also delete from iPhone when using --mode single (ignored if --dry-run is set)
+    #[arg(long, default_value_t = false)]
+    pub delete: bool,
+}
 
 fn main() -> Result<()> {
+    let cli = Cli::parse();
 
-    let devices =
-        iphone::device::detect_devices()?;
-
-    println!(
-        "Found {} device(s)\n",
-        devices.len()
-    );
-
-    for device in &devices {
-
-        println!(
-            "Name : {}",
-            device.name
-        );
-
-        println!(
-            "Device ID : {}",
-            device.device_id
-        );
-
-        println!();
-
-        iphone::content::enumerate_root_objects(
-            device,
-        )?;
+    if cli.mode == SyncMode::Single && cli.file.is_none() {
+        bail!("--file <FILENAME> is required when using --mode single (e.g., --file IMG_0001.HEIC)");
     }
+
+    if cli.dry_run {
+        println!("[DRY RUN] No files will be copied or deleted.\n");
+    }
+
+    let devices = iphone::device::detect_devices()?;
+    println!("Found {} device(s)\n", devices.len());
+
+    let Some(device) = devices.first() else {
+        println!("No iPhone detected. Make sure it is unlocked and trusted.");
+        return Ok(());
+    };
+
+    println!("Name      : {}", device.name);
+    println!("Device ID : {}\n", device.device_id);
+    println!("Running in {:?} mode -> output: {:?}\n", cli.mode, cli.output);
+
+    // Next: pass `&cli` (or a TransferConfig struct) into your scanner/transfer pipeline
+    iphone::content::process_device(device, &cli)?;
+
 
     Ok(())
 }

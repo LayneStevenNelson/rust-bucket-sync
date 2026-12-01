@@ -1,31 +1,72 @@
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
 use windows::core::w;
 use windows::{
     core::*,
     Win32::{
         Devices::PortableDevices::*,
         System::Com::{
-            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IStream,
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
         },
         UI::Shell::PropertiesSystem::PROPERTYKEY,
     },
 };
 
-
 use crate::models::device::IphoneDevice;
+use crate::{Cli, SyncMode};
 
-pub fn enumerate_root_objects(device: &IphoneDevice) -> Result<()> {
+#[derive(Debug, Clone)]
+pub struct MediaItem {
+    pub object_id: String,
+    pub original_name: String,
+    pub size: u64,
+}
+
+struct ScanProgress {
+    folders_scanned: usize,
+    files_checked: usize,
+    matched: usize,
+}
+
+impl ScanProgress {
+    fn new() -> Self {
+        Self {
+            folders_scanned: 0,
+            files_checked: 0,
+            matched: 0,
+        }
+    }
+
+    fn update(&self, current_folder: &str) {
+        print!(
+            "\r\x1b[2KScanning [{}]: {} folders | {} items checked | {} matched",
+            current_folder, self.folders_scanned, self.files_checked, self.matched
+        );
+        let _ = io::stdout().flush();
+    }
+
+    fn finish(&self) {
+        println!(
+            "\r\x1b[2KScan complete: {} folders, {} items checked, {} matched.",
+            self.folders_scanned, self.files_checked, self.matched
+        );
+    }
+}
+
+pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
 
-        println!("Opening device: {}", device.name);
-
         let portable_device: IPortableDevice =
             CoCreateInstance(&PortableDevice, None, CLSCTX_INPROC_SERVER)?;
-
         let client_info: IPortableDeviceValues =
             CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER)?;
+
+        client_info.SetStringValue(&WPD_CLIENT_NAME, w!("RustBucketSync"))?;
+        client_info.SetUnsignedIntegerValue(&WPD_CLIENT_MAJOR_VERSION, 1)?;
 
         let device_id: Vec<u16> = device
             .device_id
@@ -34,32 +75,45 @@ pub fn enumerate_root_objects(device: &IphoneDevice) -> Result<()> {
             .collect();
 
         portable_device.Open(PCWSTR(device_id.as_ptr()), &client_info)?;
-        println!("Successfully opened device");
 
         let content = portable_device.Content()?;
         let properties = content.Properties()?;
 
-        // Define the metadata keys we want to read for every object
         let keys_to_read: IPortableDeviceKeyCollection =
             CoCreateInstance(&PortableDeviceKeyCollection, None, CLSCTX_INPROC_SERVER)?;
         keys_to_read.Add(&WPD_OBJECT_CONTENT_TYPE)?;
         keys_to_read.Add(&WPD_OBJECT_ORIGINAL_FILE_NAME)?;
         keys_to_read.Add(&WPD_OBJECT_NAME)?;
+        keys_to_read.Add(&WPD_OBJECT_SIZE)?;
 
-        println!("Scanning iPhone storage for photos...");
-        let mut photo_count = 0;
+        let target_file = cli.file.as_deref();
+        let stop_on_first = cli.mode == SyncMode::Single;
+        let mut matched_items = Vec::new();
+        let mut progress = ScanProgress::new();
 
+        progress.update("DEVICE");
         scan_recursive(
             &content,
             &properties,
             &keys_to_read,
             w!("DEVICE"),
-            &mut photo_count,
+            "DEVICE",
+            target_file,
+            stop_on_first,
+            &mut matched_items,
+            &mut progress,
         )?;
+        progress.finish();
 
-        println!("Scan complete. Total photos/videos found: {}", photo_count);
+        if matched_items.is_empty() {
+            println!("No matching files found on iPhone.");
+        } else {
+            let resources = content.Transfer()?;
+            for item in &matched_items {
+                execute_copy(&resources, item, &cli.output, cli.dry_run)?;
+            }
+        }
 
-        // Clean up COM resources before uninitializing
         drop(keys_to_read);
         drop(properties);
         drop(content);
@@ -71,18 +125,31 @@ pub fn enumerate_root_objects(device: &IphoneDevice) -> Result<()> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_recursive(
     content: &IPortableDeviceContent,
     properties: &IPortableDeviceProperties,
     keys_to_read: &IPortableDeviceKeyCollection,
     parent_id: PCWSTR,
-    photo_count: &mut usize,
+    current_folder: &str,
+    target_file: Option<&str>,
+    stop_on_first: bool,
+    matched_items: &mut Vec<MediaItem>,
+    progress: &mut ScanProgress,
 ) -> Result<()> {
+    if stop_on_first && !matched_items.is_empty() {
+        return Ok(());
+    }
+
     let enumerator = unsafe { content.EnumObjects(0, parent_id, None)? };
     let mut object_ids = [PWSTR::null(); 32];
     let mut fetched = 0;
 
     loop {
+        if stop_on_first && !matched_items.is_empty() {
+            break;
+        }
+
         let hr = unsafe { enumerator.Next(&mut object_ids, &mut fetched) };
         if fetched == 0 {
             break;
@@ -95,8 +162,7 @@ fn scan_recursive(
 
             let child_pcwstr = PCWSTR(ptr.as_ptr());
 
-            let values_result = unsafe { properties.GetValues(child_pcwstr, keys_to_read) };
-            if let Ok(values) = values_result {
+            if let Ok(values) = unsafe { properties.GetValues(child_pcwstr, keys_to_read) } {
                 let content_type = unsafe {
                     values
                         .GetGuidValue(&WPD_OBJECT_CONTENT_TYPE)
@@ -110,20 +176,56 @@ fn scan_recursive(
                 if content_type == WPD_CONTENT_TYPE_FOLDER
                     || content_type == WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT
                 {
-                    println!("[Folder] {}", name);
+                    progress.folders_scanned += 1;
+                    progress.update(&name);
+
                     let _ = scan_recursive(
                         content,
                         properties,
                         keys_to_read,
                         child_pcwstr,
-                        photo_count,
+                        &name,
+                        target_file,
+                        stop_on_first,
+                        matched_items,
+                        progress,
                     );
                 } else if content_type == WPD_CONTENT_TYPE_IMAGE
                     || content_type == WPD_CONTENT_TYPE_VIDEO
                 {
-                    let id_str = unsafe { child_pcwstr.to_string().unwrap_or_default() };
-                    *photo_count += 1;
-                    println!("  [Media #{}] {} (ID: {})", photo_count, name, id_str);
+                    progress.files_checked += 1;
+
+                    if progress.files_checked % 25 == 0 {
+                        progress.update(current_folder);
+                    }
+
+                    let is_match = match target_file {
+                        Some(target) => name.eq_ignore_ascii_case(target),
+                        None => true,
+                    };
+
+                    if is_match {
+                        progress.matched += 1;
+                        progress.update(current_folder);
+
+                        let id_str = unsafe { child_pcwstr.to_string().unwrap_or_default() };
+                        let size = unsafe {
+                            values
+                                .GetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE)
+                                .unwrap_or(0)
+                        };
+
+                        matched_items.push(MediaItem {
+                            object_id: id_str,
+                            original_name: name,
+                            size,
+                        });
+
+                        if stop_on_first {
+                            unsafe { CoTaskMemFree(Some(ptr.as_ptr() as *const _)) };
+                            return Ok(());
+                        }
+                    }
                 }
             }
 
@@ -138,7 +240,103 @@ fn scan_recursive(
     Ok(())
 }
 
-// Helper to encapsulate PWSTR reading and freeing safely
+fn execute_copy(
+    resources: &IPortableDeviceResources,
+    item: &MediaItem,
+    output_dir: &Path,
+    dry_run: bool,
+) -> Result<()> {
+    let dest_path = output_dir.join(&item.original_name);
+
+    if dry_run {
+        println!(
+            "[DRY RUN] Would copy '{}' ({} bytes) -> {:?}",
+            item.original_name, item.size, dest_path
+        );
+        return Ok(());
+    }
+
+    fs::create_dir_all(output_dir)
+        .with_context(|| format!("Failed to create output directory {:?}", output_dir))?;
+
+    let part_path = output_dir.join(format!("{}.part", item.original_name));
+    println!("Copying '{}' ({} bytes)...", item.original_name, item.size);
+
+    let obj_id_hstring = HSTRING::from(&item.object_id);
+    let mut optimal_buffer_size: u32 = 0;
+    let mut stream: Option<IStream> = None;
+
+    unsafe {
+        resources.GetStream(
+            PCWSTR(obj_id_hstring.as_ptr()),
+            &WPD_RESOURCE_DEFAULT,
+            STGM_READ.0,
+            &mut optimal_buffer_size,
+            &mut stream,
+        )?;
+    }
+
+    let stream = stream.context("WPD GetStream returned a null IStream")?;
+    let buf_len = if optimal_buffer_size > 0 {
+        optimal_buffer_size as usize
+    } else {
+        262_144 // 256 KB fallback buffer
+    };
+
+    let mut buffer = vec![0u8; buf_len];
+    let mut out_file = File::create(&part_path)
+        .with_context(|| format!("Failed to create temp file {:?}", part_path))?;
+    let mut total_written: u64 = 0;
+
+    loop {
+        let mut bytes_read: u32 = 0;
+        let hr = unsafe {
+            stream.Read(
+                buffer.as_mut_ptr() as *mut _,
+                buffer.len() as u32,
+                Some(&mut bytes_read),
+            )
+        };
+
+        if hr.is_err() {
+            let _ = fs::remove_file(&part_path);
+            bail!("IStream::Read failed with HRESULT: {:?}", hr);
+        }
+
+        if bytes_read == 0 {
+            break;
+        }
+
+        out_file.write_all(&buffer[..bytes_read as usize])?;
+        total_written += bytes_read as u64;
+    }
+
+    out_file.sync_all()?;
+    drop(out_file);
+
+    // Verify copied size matches expected WPD_OBJECT_SIZE
+    let disk_size = fs::metadata(&part_path)?.len();
+    if item.size > 0 && disk_size != item.size {
+        let _ = fs::remove_file(&part_path);
+        bail!(
+            "Verification failed for '{}': expected {} bytes, got {} bytes",
+            item.original_name,
+            item.size,
+            disk_size
+        );
+    }
+
+    fs::rename(&part_path, &dest_path)
+        .with_context(|| format!("Failed to rename {:?} to {:?}", part_path, dest_path))?;
+
+    println!(
+        "Verified & saved: {:?} ({} bytes)",
+        dest_path, total_written
+    );
+
+    Ok(())
+}
+
 fn read_string_property(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let pwstr = values.GetStringValue(key).ok()?;
