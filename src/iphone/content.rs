@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::core::w;
 use windows::{
     core::*,
@@ -15,9 +15,12 @@ use windows::{
     },
 };
 
-use crate::iphone::metadata::{resolve_destination_path, DestinationAction};
+use crate::iphone::metadata::{
+    resolve_destination_path, should_delete_from_iphone, DestinationAction,
+};
 use crate::models::device::IphoneDevice;
 use crate::{Cli, SyncMode};
+
 
 
 #[derive(Debug, Clone)]
@@ -111,13 +114,17 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
         )?;
         progress.finish();
 
-        if matched_items.is_empty() {
+                if matched_items.is_empty() {
             println!("No matching files found on iPhone.");
         } else {
             let resources = content.Transfer()?;
             let total = matched_items.len();
             let mut succeeded = 0;
+            let mut deleted = 0;
+            let mut kept = 0;
             let mut failed = 0;
+
+            let delete_enabled = cli.mode == SyncMode::Transfer;
 
             for (idx, item) in matched_items.iter().enumerate() {
                 print!("[{} / {}] ", idx + 1, total);
@@ -131,19 +138,61 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
                     cli.rename,
                     cli.no_duplicate,
                 ) {
-                    Ok(()) => succeeded += 1,
+                    Ok(saved_path) => {
+                        succeeded += 1;
+
+                        if delete_enabled {
+                            let can_delete = should_delete_from_iphone(
+                                saved_path.as_deref(),
+                                item.date_created.as_deref(),
+                                cli.keep,
+                            );
+
+                            if !can_delete {
+                                kept += 1;
+                                println!(
+                                    "  -> Keeping '{}' on iPhone (within retention period or unknown date)",
+                                    item.original_name
+                                );
+                            } else if cli.dry_run {
+                                deleted += 1;
+                                println!(
+                                    "  -> [DRY RUN] Would delete '{}' from iPhone",
+                                    item.original_name
+                                );
+                            } else {
+                                match delete_object_from_iphone(&content, &item.object_id) {
+                                    Ok(()) => {
+                                        deleted += 1;
+                                        println!("  -> Deleted '{}' from iPhone", item.original_name);
+                                    }
+                                    Err(e) => {
+                                        failed += 1;
+                                        eprintln!(
+                                            "  -> [ERROR] Copied '{}' safely, but failed to delete from iPhone: {:#}",
+                                            item.original_name, e
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Err(e) => {
                         failed += 1;
-                        eprintln!("\n[ERROR] Failed to process '{}': {:#}", item.original_name, e);
+                        eprintln!(
+                            "\n[ERROR] Failed to process '{}': {:#}",
+                            item.original_name, e
+                        );
                     }
                 }
             }
 
             println!(
-                "\nFinished {:?} mode: {} succeeded, {} failed (total matched: {}).",
-                cli.mode, succeeded, failed, total
+                "\nFinished {:?} mode: {} processed, {} deleted from iPhone, {} kept on iPhone, {} failed (total matched: {}).",
+                cli.mode, succeeded, deleted, kept, failed, total
             );
         }
+
 
         drop(keys_to_read);
         drop(properties);
@@ -282,8 +331,8 @@ fn execute_copy(
     dry_run: bool,
     rename: bool,
     no_duplicate: bool,
-) -> Result<()> {
-    // 1. Pre-check before streaming (catches dry runs, non-renamed files, and WPD-dated files)
+) -> Result<Option<PathBuf>> {
+    // 1. Pre-check before streaming
     let pre_check = resolve_destination_path(
         output_dir,
         None,
@@ -298,7 +347,7 @@ fn execute_copy(
             "Skipping '{}': already exists at {:?}",
             item.original_name, existing_path
         );
-        return Ok(());
+        return Ok(Some(existing_path.clone()));
     }
 
     if dry_run {
@@ -308,12 +357,13 @@ fn execute_copy(
                 item.original_name, item.size, preview_dest
             );
         }
-        return Ok(());
+        return Ok(None);
     }
 
     fs::create_dir_all(output_dir)
         .with_context(|| format!("Failed to create output directory {:?}", output_dir))?;
 
+    // Ensure part_path is defined here
     let part_path = output_dir.join(format!("{}.part", item.original_name));
     println!("Copying '{}' ({} bytes)...", item.original_name, item.size);
 
@@ -369,6 +419,7 @@ fn execute_copy(
     out_file.sync_all()?;
     drop(out_file);
 
+    // Verify copied size matches expected WPD_OBJECT_SIZE
     let disk_size = fs::metadata(&part_path)?.len();
     if item.size > 0 && disk_size != item.size {
         let _ = fs::remove_file(&part_path);
@@ -380,7 +431,7 @@ fn execute_copy(
         );
     }
 
-    // 2. Final resolution using EXIF DateTimeOriginal from the downloaded .part file
+    // 2. Final destination resolution using EXIF DateTimeOriginal
     let final_action = resolve_destination_path(
         output_dir,
         Some(&part_path),
@@ -397,6 +448,7 @@ fn execute_copy(
                 "Skipping '{}': EXIF target already exists at {:?}",
                 item.original_name, existing_path
             );
+            Ok(Some(existing_path))
         }
         DestinationAction::Write(dest_path) => {
             fs::rename(&part_path, &dest_path)
@@ -405,11 +457,12 @@ fn execute_copy(
                 "Verified & saved: {:?} ({} bytes)",
                 dest_path, total_written
             );
+            Ok(Some(dest_path))
         }
     }
-
-    Ok(())
 }
+
+
 
 
 fn read_string_property(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<String> {
@@ -420,3 +473,23 @@ fn read_string_property(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Op
         result
     }
 }
+
+
+fn delete_object_from_iphone(content: &IPortableDeviceContent, object_id: &str) -> Result<()> {
+    unsafe {
+        let objects_to_delete: IPortableDevicePropVariantCollection =
+            CoCreateInstance(&PortableDevicePropVariantCollection, None, CLSCTX_INPROC_SERVER)?;
+
+        let pv = PROPVARIANT::from(object_id);
+        objects_to_delete.Add(&pv)?;
+
+        content.Delete(
+            PORTABLE_DEVICE_DELETE_NO_RECURSION.0 as u32,
+            &objects_to_delete,
+            std::ptr::null_mut(),
+        )?;
+    }
+
+    Ok(())
+}
+
