@@ -1,9 +1,13 @@
+//! Resolves media creation timestamps from embedded EXIF tags or WPD properties,
+//! formats collision-safe filenames, and evaluates `--keep` retention policies.
+
 use exif::{In, Reader, Tag};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use chrono::{Local, Months, NaiveDateTime};
 use crate::KeepPeriod;
+
 
 /// Builds the final destination path, formatting by date if `rename` is true
 /// and appending `_1`, `_2`, etc. if a file with that name already exists.
@@ -12,6 +16,9 @@ pub enum DestinationAction {
     SkipExisting(PathBuf),
 }
 
+
+/// Determines the target destination path on disk, optionally formatting the filename
+/// as `YYYY-MMM-DD-HH-MM-SS.ext` and honoring `--no-duplicate` checks.
 pub fn resolve_destination_path(
     output_dir: &Path,
     part_path: Option<&Path>,
@@ -34,6 +41,9 @@ pub fn resolve_destination_path(
     DestinationAction::Write(ensure_unique_path(output_dir, &base_filename))
 }
 
+
+/// Formats a filename using the media's creation timestamp (`YYYY-MMM-DD-HH-MM-SS.ext`),
+/// prioritizing EXIF `DateTimeOriginal` over `WPD_OBJECT_DATE_CREATED`.
 fn build_renamed_filename(
     part_path: Option<&Path>,
     original_name: &str,
@@ -52,7 +62,7 @@ fn build_renamed_filename(
 
     match parsed_dt {
         Some(dt) => {
-            // Format: 2026-Dec-01-13-06-00 (hyphens used because Windows forbids ':' in filenames)
+            // Format: 2026-Dec-01_13-06-00 (hyphens used because Windows forbids ':' in filenames)
             let stem = dt.format("%Y-%b-%d_%H-%M-%S").to_string();
             if ext.is_empty() {
                 stem
@@ -64,6 +74,9 @@ fn build_renamed_filename(
     }
 }
 
+
+/// Extracts the capture timestamp from embedded EXIF tags (`DateTimeOriginal`,
+/// `DateTimeDigitized`, or `DateTime`) in an image file on disk.
 fn read_exif_datetime(file_path: &Path) -> Option<NaiveDateTime> {
     let file = File::open(file_path).ok()?;
     let mut bufreader = BufReader::new(file);
@@ -81,6 +94,8 @@ fn read_exif_datetime(file_path: &Path) -> Option<NaiveDateTime> {
         .ok()
 }
 
+
+/// Parses a WPD date string (e.g., `"2026/12/01:13:06:00.000"`) into a `NaiveDateTime`.
 fn parse_wpd_datetime(raw: &str) -> Option<NaiveDateTime> {
     // WPD returns strings like "2026/12/01:13:06:00.000" -> strip milliseconds if present
     let clean = raw.split('.').next()?.trim();
@@ -89,6 +104,9 @@ fn parse_wpd_datetime(raw: &str) -> Option<NaiveDateTime> {
         .ok()
 }
 
+
+/// Appends an incrementing numeric suffix (`_1`, `_2`, ...) if `filename` already
+/// exists in `output_dir` so burst photos taken in the same second do not overwrite each other.
 fn ensure_unique_path(output_dir: &Path, filename: &str) -> PathBuf {
     let candidate = output_dir.join(filename);
     if !candidate.exists() {
@@ -115,9 +133,6 @@ fn ensure_unique_path(output_dir: &Path, filename: &str) -> PathBuf {
 }
 
 
-
-
-
 /// Returns the cutoff NaiveDateTime. Any photo taken on or after this timestamp is kept on the iPhone.
 pub fn calculate_keep_cutoff(period: KeepPeriod) -> Option<NaiveDateTime> {
     let now = Local::now().naive_local();
@@ -129,6 +144,7 @@ pub fn calculate_keep_cutoff(period: KeepPeriod) -> Option<NaiveDateTime> {
     };
     now.checked_sub_months(Months::new(months))
 }
+
 
 /// Determines whether a photo should be deleted from the iPhone based on its timestamp and `--keep`.
 pub fn should_delete_from_iphone(

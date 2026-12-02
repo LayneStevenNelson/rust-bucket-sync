@@ -1,3 +1,6 @@
+//! Handles Windows Portable Devices (WPD) COM sessions, recursive media discovery,
+//! chunked `IStream` file transfers, byte-size verification, and object deletion.
+
 use anyhow::{bail, Context, Result};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -22,16 +25,21 @@ use crate::models::device::IphoneDevice;
 use crate::{Cli, SyncMode};
 
 
-
+/// Represents a single image or video discovered on the iPhone via WPD.
 #[derive(Debug, Clone)]
 pub struct MediaItem {
+    /// Opaque WPD object identifier (e.g., `"o1A2"`) required for streaming and deletion.
     pub object_id: String,
+    /// Original filename on the device (e.g., `"IMG_1042.HEIC"`).
     pub original_name: String,
+    /// Expected file size in bytes reported by `WPD_OBJECT_SIZE`.
     pub size: u64,
+    /// Raw creation timestamp string reported by `WPD_OBJECT_DATE_CREATED`.
     pub date_created: Option<String>,
 }
 
 
+/// Tracks and renders single-line terminal progress updates during recursive WPD scanning.
 struct ScanProgress {
     folders_scanned: usize,
     files_checked: usize,
@@ -63,6 +71,8 @@ impl ScanProgress {
     }
 }
 
+/// Initializes COM, opens a WPD session with the target iPhone, scans for media,
+/// executes verified file copies, and deletes eligible items in `transfer` mode.
 pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -205,6 +215,9 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
     }
 }
 
+
+/// Recursively traverses WPD folders and functional objects starting at `parent_id`,
+/// collecting image and video metadata into `matched_items`.
 #[allow(clippy::too_many_arguments)]
 fn scan_recursive(
     content: &IPortableDeviceContent,
@@ -324,6 +337,8 @@ fn scan_recursive(
 }
 
 
+/// Streams a single `MediaItem` to a temporary `.part` file, verifies its byte count
+/// against `WPD_OBJECT_SIZE`, resolves its final filename, and commits it to disk.
 fn execute_copy(
     resources: &IPortableDeviceResources,
     item: &MediaItem,
@@ -463,8 +478,8 @@ fn execute_copy(
 }
 
 
-
-
+/// Reads a string property (`PWSTR`) from a WPD property collection, converts it
+/// to an owned Rust `String`, and frees the underlying COM task memory.
 fn read_string_property(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Option<String> {
     unsafe {
         let pwstr = values.GetStringValue(key).ok()?;
@@ -475,6 +490,11 @@ fn read_string_property(values: &IPortableDeviceValues, key: &PROPERTYKEY) -> Op
 }
 
 
+/// Permanently deletes a single object from the iPhone by its WPD `object_id`.
+///
+/// # Safety & Preconditions
+/// Callers must verify that the file exists intact on the PC and satisfies any
+/// `--keep` retention rules before invoking this function.
 fn delete_object_from_iphone(content: &IPortableDeviceContent, object_id: &str) -> Result<()> {
     unsafe {
         let objects_to_delete: IPortableDevicePropVariantCollection =

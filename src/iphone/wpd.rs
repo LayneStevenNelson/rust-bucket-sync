@@ -1,7 +1,7 @@
-use crate::models::device::IphoneDevice;
+//! Discovers connected Windows Portable Devices (WPD) via `IPortableDeviceManager`
+//! and resolves their device IDs and human-readable friendly names.
 
 use anyhow::Result;
-
 use windows::{
     core::*,
     Win32::{
@@ -15,6 +15,15 @@ use windows::{
     },
 };
 
+use crate::models::device::IphoneDevice;
+
+/// Initializes COM, queries the Windows Portable Device Manager for all connected
+/// portable devices, and returns a list of `IphoneDevice` descriptors containing
+/// each device's PnP `device_id` and friendly display `name`.
+///
+/// # Note
+/// Leaves COM initialized on the current thread so subsequent WPD calls
+/// (`IPortableDevice::Open`) can reuse the apartment without re-initializing.
 pub fn enumerate_devices() -> Result<Vec<IphoneDevice>> {
     let mut devices = Vec::new();
 
