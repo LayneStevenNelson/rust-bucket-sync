@@ -1,8 +1,9 @@
-use chrono::NaiveDateTime;
 use exif::{In, Reader, Tag};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use chrono::{Local, Months, NaiveDateTime};
+use crate::KeepPeriod;
 
 /// Builds the final destination path, formatting by date if `rename` is true
 /// and appending `_1`, `_2`, etc. if a file with that name already exists.
@@ -32,6 +33,7 @@ pub fn resolve_destination_path(
 
     DestinationAction::Write(ensure_unique_path(output_dir, &base_filename))
 }
+
 fn build_renamed_filename(
     part_path: Option<&Path>,
     original_name: &str,
@@ -51,7 +53,7 @@ fn build_renamed_filename(
     match parsed_dt {
         Some(dt) => {
             // Format: 2026-Dec-01-13-06-00 (hyphens used because Windows forbids ':' in filenames)
-            let stem = dt.format("%Y-%b-%d-%H-%M-%S").to_string();
+            let stem = dt.format("%Y-%b-%d_%H-%M-%S").to_string();
             if ext.is_empty() {
                 stem
             } else {
@@ -113,3 +115,43 @@ fn ensure_unique_path(output_dir: &Path, filename: &str) -> PathBuf {
 }
 
 
+
+
+
+/// Returns the cutoff NaiveDateTime. Any photo taken on or after this timestamp is kept on the iPhone.
+pub fn calculate_keep_cutoff(period: KeepPeriod) -> Option<NaiveDateTime> {
+    let now = Local::now().naive_local();
+    let months = match period {
+        KeepPeriod::OneMonth => 1,
+        KeepPeriod::SixMonths => 6,
+        KeepPeriod::OneYear => 12,
+        KeepPeriod::TwoYears => 24,
+    };
+    now.checked_sub_months(Months::new(months))
+}
+
+/// Determines whether a photo should be deleted from the iPhone based on its timestamp and `--keep`.
+pub fn should_delete_from_iphone(
+    part_path: Option<&Path>,
+    wpd_date: Option<&str>,
+    keep: Option<KeepPeriod>,
+) -> bool {
+    let Some(period) = keep else {
+        // No --keep flag provided -> delete everything transferred
+        return true;
+    };
+
+    let Some(cutoff) = calculate_keep_cutoff(period) else {
+        return false; // Fail safe if date math fails
+    };
+
+    // Check EXIF DateTimeOriginal first, then fall back to WPD_OBJECT_DATE_CREATED
+    let photo_dt = part_path
+        .and_then(read_exif_datetime)
+        .or_else(|| wpd_date.and_then(parse_wpd_datetime));
+
+    match photo_dt {
+        Some(dt) => dt < cutoff, // Only delete if strictly older than the cutoff
+        None => false,           // Fail safe: never delete if creation date cannot be determined
+    }
+}

@@ -115,16 +115,34 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
             println!("No matching files found on iPhone.");
         } else {
             let resources = content.Transfer()?;
-            for item in &matched_items {
-                execute_copy(
+            let total = matched_items.len();
+            let mut succeeded = 0;
+            let mut failed = 0;
+
+            for (idx, item) in matched_items.iter().enumerate() {
+                print!("[{} / {}] ", idx + 1, total);
+                let _ = io::stdout().flush();
+
+                match execute_copy(
                     &resources,
                     item,
                     &cli.output,
                     cli.dry_run,
                     cli.rename,
                     cli.no_duplicate,
-                )?;
+                ) {
+                    Ok(()) => succeeded += 1,
+                    Err(e) => {
+                        failed += 1;
+                        eprintln!("\n[ERROR] Failed to process '{}': {:#}", item.original_name, e);
+                    }
+                }
             }
+
+            println!(
+                "\nFinished {:?} mode: {} succeeded, {} failed (total matched: {}).",
+                cli.mode, succeeded, failed, total
+            );
         }
 
         drop(keys_to_read);

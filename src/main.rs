@@ -47,6 +47,26 @@ pub struct Cli {
     /// Skip copying if the target filename already exists in the output directory
     #[arg(long, default_value_t = false)]
     pub no_duplicate: bool,
+
+    /// Retain recent photos on iPhone during --mode transfer (1m, 6m, 1y, 2y)
+    #[arg(long, value_enum)]
+    pub keep: Option<KeepPeriod>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KeepPeriod {
+    /// Keep photos from the last 1 month on iPhone
+    #[value(name = "1m")]
+    OneMonth,
+    /// Keep photos from the last 6 months on iPhone
+    #[value(name = "6m")]
+    SixMonths,
+    /// Keep photos from the last 1 year on iPhone
+    #[value(name = "1y")]
+    OneYear,
+    /// Keep photos from the last 2 years on iPhone
+    #[value(name = "2y")]
+    TwoYears,
 }
 
 fn main() -> Result<()> {
