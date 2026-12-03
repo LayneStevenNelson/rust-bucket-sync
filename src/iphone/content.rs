@@ -19,11 +19,12 @@ use windows::{
 };
 
 use crate::iphone::metadata::{
-    resolve_destination_path, should_delete_from_iphone, DestinationAction,
+    resolve_destination_path, should_delete_from_iphone, DestinationAction, OutputIndex,
 };
 use crate::models::device::IphoneDevice;
 use crate::{Cli, SyncMode};
 use crate::events::CliEvent;
+
 
 
 /// Represents a single image or video discovered on the iPhone via WPD.
@@ -164,6 +165,8 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
             }
         } else {
             let resources = content.Transfer()?;
+            let mut output_index = OutputIndex::build(&cli.output);
+            let skip_existing = cli.no_duplicate || cli.mode == SyncMode::Sync;
             let total = matched_items.len();
             let mut succeeded = 0;
             let mut deleted = 0;
@@ -181,8 +184,9 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
                     &cli.output,
                     cli.dry_run,
                     cli.rename,
-                    cli.no_duplicate,
+                    skip_existing,
                     cli.json,
+                    &mut output_index,
                 ) {
                     Ok(outcome) => {
                         succeeded += 1;
@@ -426,8 +430,9 @@ fn execute_copy(
     output_dir: &Path,
     dry_run: bool,
     rename: bool,
-    no_duplicate: bool,
+    skip_existing: bool,
     json: bool,
+    output_index: &mut OutputIndex,
 ) -> Result<CopyOutcome> {
     // 1. Pre-check before streaming
     let pre_check = resolve_destination_path(
@@ -435,8 +440,10 @@ fn execute_copy(
         None,
         &item.original_name,
         item.date_created.as_deref(),
+        item.size,
         rename,
-        no_duplicate,
+        skip_existing,
+        output_index,
     );
 
     if let DestinationAction::SkipExisting(existing_path) = &pre_check {
@@ -529,8 +536,10 @@ fn execute_copy(
         Some(&part_path),
         &item.original_name,
         item.date_created.as_deref(),
+        item.size,
         rename,
-        no_duplicate,
+        skip_existing,
+        output_index,
     );
 
     match final_action {
@@ -543,6 +552,11 @@ fn execute_copy(
         DestinationAction::Write(dest_path) => {
             fs::rename(&part_path, &dest_path)
                 .with_context(|| format!("Failed to rename {:?} to {:?}", part_path, dest_path))?;
+
+            if let Some(final_name) = dest_path.file_name().and_then(|n| n.to_str()) {
+                output_index.insert(final_name, total_written);
+            }
+
             Ok(CopyOutcome::Copied {
                 dest: dest_path,
                 bytes: total_written,

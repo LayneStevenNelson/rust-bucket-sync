@@ -7,6 +7,8 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use chrono::{Local, Months, NaiveDateTime};
 use crate::KeepPeriod;
+use std::collections::HashMap;
+use std::fs;
 
 
 /// Builds the final destination path, formatting by date if `rename` is true
@@ -24,8 +26,10 @@ pub fn resolve_destination_path(
     part_path: Option<&Path>,
     original_name: &str,
     wpd_date: Option<&str>,
+    expected_size: u64,
     rename: bool,
-    no_duplicate: bool,
+    skip_existing: bool,
+    index: &OutputIndex,
 ) -> DestinationAction {
     let base_filename = if rename {
         build_renamed_filename(part_path, original_name, wpd_date)
@@ -33,13 +37,13 @@ pub fn resolve_destination_path(
         original_name.to_string()
     };
 
-    let candidate = output_dir.join(&base_filename);
-    if no_duplicate && candidate.exists() {
-        return DestinationAction::SkipExisting(candidate);
+    if skip_existing && index.contains_valid_copy(&base_filename, expected_size) {
+        return DestinationAction::SkipExisting(output_dir.join(&base_filename));
     }
 
     DestinationAction::Write(ensure_unique_path(output_dir, &base_filename))
 }
+
 
 
 /// Formats a filename using the media's creation timestamp (`YYYY-MMM-DD-HH-MM-SS.ext`),
@@ -169,5 +173,53 @@ pub fn should_delete_from_iphone(
     match photo_dt {
         Some(dt) => dt < cutoff, // Only delete if strictly older than the cutoff
         None => false,           // Fail safe: never delete if creation date cannot be determined
+    }
+}
+
+
+/// Maps lowercase filenames in the output directory to their on-disk byte sizes
+/// for fast O(1) duplicate detection during `--mode sync` and `--no-duplicate`.
+#[derive(Debug, Default)]
+pub struct OutputIndex {
+    files: HashMap<String, u64>,
+}
+
+impl OutputIndex {
+    /// Scans `output_dir` once and records all existing filenames and sizes.
+    pub fn build(output_dir: &Path) -> Self {
+        let mut files = HashMap::new();
+        if let Ok(entries) = fs::read_dir(output_dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.is_file() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            files.insert(name.to_ascii_lowercase(), meta.len());
+                        }
+                    }
+                }
+            }
+        }
+        Self { files }
+    }
+
+    /// Returns true if `filename` exists in the output directory with a valid
+    /// (non-zero, and matching `expected_size` if known) byte count.
+    pub fn contains_valid_copy(&self, filename: &str, expected_size: u64) -> bool {
+        match self.files.get(&filename.to_ascii_lowercase()) {
+            Some(&disk_size) => {
+                if expected_size > 0 {
+                    disk_size == expected_size
+                } else {
+                    disk_size > 0
+                }
+            }
+            None => false,
+        }
+    }
+
+    /// Records a newly saved file into the index so subsequent files in the
+    /// same run see it immediately.
+    pub fn insert(&mut self, filename: &str, size: u64) {
+        self.files.insert(filename.to_ascii_lowercase(), size);
     }
 }
