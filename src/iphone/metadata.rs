@@ -67,7 +67,8 @@ fn build_renamed_filename(
     match parsed_dt {
         Some(dt) => {
             // Format: 2026-Dec-01_13-06-00 (hyphens used because Windows forbids ':' in filenames)
-            let stem = dt.format("%Y-%b-%d_%H-%M-%S").to_string();
+            let stem = dt.format("%Y-%b-%d_%H-%M-%S").to_string().to_ascii_uppercase();
+
             if ext.is_empty() {
                 stem
             } else {
