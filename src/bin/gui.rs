@@ -59,6 +59,7 @@ struct SyncApp {
     keep: String,
     target_file: String,
     rename: bool,
+    rename_format: String,
     no_duplicate: bool,
     dry_run: bool,
 
@@ -94,6 +95,7 @@ impl Default for SyncApp {
             keep: "none".to_string(),
             target_file: String::new(),
             rename: true,
+            rename_format: "YYYY-MMM-DD-HH_mm-SS".to_string(),
             no_duplicate: true,
             dry_run: true,
             is_running: false,
@@ -133,6 +135,8 @@ impl SyncApp {
         }
         if self.rename {
             args.push("--rename".to_string());
+            args.push("--rename-format".to_string());
+            args.push(self.rename_format.clone());
         }
         if self.no_duplicate {
             args.push("--no-duplicate".to_string());
@@ -301,6 +305,7 @@ impl SyncApp {
 }
 
 
+
 impl eframe::App for SyncApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_messages();
@@ -416,7 +421,33 @@ impl eframe::App for SyncApp {
                     ui.add_space(4.0);
 
                     ui.vertical(|ui| {
-                        ui.checkbox(&mut self.rename, "Rename by Date (YYYY-MMM-DD_HH-MM-SS)");
+                        ui.checkbox(&mut self.rename, "Rename by Date");
+                        if self.rename {
+                            egui::ComboBox::from_id_salt("rename_fmt_combo")
+                                .selected_text(&self.rename_format)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.rename_format,
+                                        "YYYY-MMM-DD-HH_mm-SS".to_string(),
+                                        "YYYY-MMM-DD-HH_mm-SS",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.rename_format,
+                                        "YYYY-MM-DD_HH_mm-SS".to_string(),
+                                        "YYYY-MM-DD_HH_mm-SS",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.rename_format,
+                                        "YYYYMMDD_HH_mmSS".to_string(),
+                                        "YYYYMMDD_HH_mmSS",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.rename_format,
+                                        "YYYY-MM-DD".to_string(),
+                                        "YYYY-MM-DD",
+                                    );
+                                });
+                        }
                         ui.add_space(2.0);
                         ui.checkbox(&mut self.no_duplicate, "Skip Duplicates (Match Name & Size)");
                         ui.add_space(2.0);

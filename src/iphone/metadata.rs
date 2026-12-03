@@ -6,10 +6,10 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use chrono::{Local, Months, NaiveDateTime};
-use crate::KeepPeriod;
 use std::collections::HashMap;
 use std::fs;
 
+use crate::{KeepPeriod, RenameFormat};
 
 /// Builds the final destination path, formatting by date if `rename` is true
 /// and appending `_1`, `_2`, etc. if a file with that name already exists.
@@ -28,11 +28,12 @@ pub fn resolve_destination_path(
     wpd_date: Option<&str>,
     expected_size: u64,
     rename: bool,
+    rename_format: RenameFormat,
     skip_existing: bool,
     index: &OutputIndex,
 ) -> DestinationAction {
     let base_filename = if rename {
-        build_renamed_filename(part_path, original_name, wpd_date)
+        build_renamed_filename(part_path, original_name, wpd_date, rename_format)
     } else {
         original_name.to_string()
     };
@@ -45,6 +46,19 @@ pub fn resolve_destination_path(
 }
 
 
+/// Formats a `NaiveDateTime` into a string according to the specified `RenameFormat`.
+fn format_datetime_preset(dt: NaiveDateTime, format: RenameFormat) -> String {
+    match format {
+        RenameFormat::YearMonthTextDayTime => dt
+            .format("%Y-%b-%d-%H_%M-%S")
+            .to_string()
+            .to_ascii_uppercase(),
+        RenameFormat::YearMonthNumDayTime => dt.format("%Y-%m-%d_%H_%M-%S").to_string(),
+        RenameFormat::CompactDateTime => dt.format("%Y%m%d_%H_%M%S").to_string(),
+        RenameFormat::DateOnly => dt.format("%Y-%m-%d").to_string(),
+    }
+}
+
 
 /// Formats a filename using the media's creation timestamp (`YYYY-MMM-DD-HH-MM-SS.ext`),
 /// prioritizing EXIF `DateTimeOriginal` over `WPD_OBJECT_DATE_CREATED`.
@@ -52,23 +66,20 @@ fn build_renamed_filename(
     part_path: Option<&Path>,
     original_name: &str,
     wpd_date: Option<&str>,
+    rename_format: RenameFormat,
 ) -> String {
     let ext = Path::new(original_name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
 
-    // 1. Try reading EXIF DateTimeOriginal from the downloaded .part file
     let parsed_dt = part_path
         .and_then(read_exif_datetime)
-        // 2. Fall back to WPD_OBJECT_DATE_CREATED (typically "YYYY/MM/DD:HH:MM:SS.sss")
         .or_else(|| wpd_date.and_then(parse_wpd_datetime));
 
     match parsed_dt {
         Some(dt) => {
-            // Format: 2026-Dec-01_13-06-00 (hyphens used because Windows forbids ':' in filenames)
-            let stem = dt.format("%Y-%b-%d_%H-%M-%S").to_string().to_ascii_uppercase();
-
+            let stem = format_datetime_preset(dt, rename_format);
             if ext.is_empty() {
                 stem
             } else {
@@ -224,3 +235,5 @@ impl OutputIndex {
         self.files.insert(filename.to_ascii_lowercase(), size);
     }
 }
+
+

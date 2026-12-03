@@ -22,7 +22,7 @@ use crate::iphone::metadata::{
     resolve_destination_path, should_delete_from_iphone, DestinationAction, OutputIndex,
 };
 use crate::models::device::IphoneDevice;
-use crate::{Cli, SyncMode};
+use crate::{Cli, SyncMode, RenameFormat};
 use crate::events::CliEvent;
 
 
@@ -184,6 +184,7 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
                     &cli.output,
                     cli.dry_run,
                     cli.rename,
+                    cli.rename_format,
                     skip_existing,
                     cli.json,
                     &mut output_index,
@@ -430,6 +431,7 @@ fn execute_copy(
     output_dir: &Path,
     dry_run: bool,
     rename: bool,
+    rename_format: RenameFormat,
     skip_existing: bool,
     json: bool,
     output_index: &mut OutputIndex,
@@ -442,6 +444,7 @@ fn execute_copy(
         item.date_created.as_deref(),
         item.size,
         rename,
+        rename_format,
         skip_existing,
         output_index,
     );
@@ -538,6 +541,7 @@ fn execute_copy(
         item.date_created.as_deref(),
         item.size,
         rename,
+        rename_format,
         skip_existing,
         output_index,
     );

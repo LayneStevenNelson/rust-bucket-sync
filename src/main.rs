@@ -61,6 +61,10 @@ pub struct Cli {
     #[arg(long, default_value_t = false)]
     pub json: bool,
 
+    /// Date format preset when --rename is enabled
+    #[arg(long, value_enum, default_value_t = RenameFormat::YearMonthTextDayTime)]
+    pub rename_format: RenameFormat,
+
 }
 
 /// Specifies the minimum age a photo or video must reach before `--mode transfer`
@@ -79,6 +83,22 @@ pub enum KeepPeriod {
     /// Keep photos from the last 2 years on iPhone
     #[value(name = "2y")]
     TwoYears,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RenameFormat {
+    /// e.g., 2026-DEC-03-14_28-00.HEIC
+    #[value(name = "YYYY-MMM-DD-HH_mm-SS")]
+    YearMonthTextDayTime,
+    /// e.g., 2026-12-03_14_28-00.HEIC
+    #[value(name = "YYYY-MM-DD_HH_mm-SS")]
+    YearMonthNumDayTime,
+    /// e.g., 20261203_14_2800.HEIC
+    #[value(name = "YYYYMMDD_HH_mmSS")]
+    CompactDateTime,
+    /// e.g., 2026-12-03.HEIC
+    #[value(name = "YYYY-MM-DD")]
+    DateOnly,
 }
 
 /// Parses CLI arguments, validates mode requirements, detects connected iPhones,
