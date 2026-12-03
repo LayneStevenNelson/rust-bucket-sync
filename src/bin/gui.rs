@@ -311,7 +311,10 @@ impl eframe::App for SyncApp {
         self.poll_messages();
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("Rust Bucket Sync");
+            ui.heading(
+                egui::RichText::new("Rust Bucket Sync")
+                    .color(egui::Color32::from_rgb(180, 130, 240)),
+            );
             ui.add_space(6.0);
 
 
@@ -501,7 +504,11 @@ impl eframe::App for SyncApp {
             });
 
             ui.add_space(6.0);
-            ui.add(egui::ProgressBar::new(self.progress_fraction).show_percentage());
+            ui.add(
+                egui::ProgressBar::new(self.progress_fraction)
+                    .fill(egui::Color32::from_rgb(147, 83, 211))
+                    .show_percentage(),
+            );
             ui.add_space(8.0);
 
             // --- Activity Log ---
@@ -526,6 +533,28 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Rust Bucket Sync",
         options,
-        Box::new(|_cc| Ok(Box::new(SyncApp::default()))),
+        Box::new(|cc| {
+            let mut visuals = egui::Visuals::dark();
+
+            // Purple palette
+            let purple_primary = egui::Color32::from_rgb(147, 83, 211);   // Vibrant purple (#9353D3)
+            let purple_hover = egui::Color32::from_rgb(168, 108, 230);    // Lighter purple on hover
+            let purple_active = egui::Color32::from_rgb(120, 60, 185);    // Deeper purple when clicked
+            let purple_subtle = egui::Color32::from_rgba_unmultiplied(147, 83, 211, 45);
+
+            // Selection highlights (dropdowns, text selection, active checkboxes)
+            visuals.selection.bg_fill = purple_primary;
+            visuals.selection.stroke = egui::Stroke::new(1.5_f32, egui::Color32::WHITE);
+
+            // Widget hover and active borders/fills
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, purple_hover);
+            visuals.widgets.active.bg_fill = purple_active;
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5_f32, purple_hover);
+            visuals.widgets.open.bg_fill = purple_subtle;
+            visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, purple_primary);
+
+            cc.egui_ctx.set_visuals(visuals);
+            Ok(Box::new(SyncApp::default()))
+        }),
     )
 }
