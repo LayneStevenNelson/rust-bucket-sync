@@ -23,6 +23,7 @@ use crate::iphone::metadata::{
 };
 use crate::models::device::IphoneDevice;
 use crate::{Cli, SyncMode};
+use crate::events::CliEvent;
 
 
 /// Represents a single image or video discovered on the iPhone via WPD.
@@ -44,30 +45,52 @@ struct ScanProgress {
     folders_scanned: usize,
     files_checked: usize,
     matched: usize,
+    json: bool,
 }
 
+
 impl ScanProgress {
-    fn new() -> Self {
+    fn new(json: bool) -> Self {
         Self {
             folders_scanned: 0,
             files_checked: 0,
             matched: 0,
+            json,
         }
     }
 
     fn update(&self, current_folder: &str) {
-        print!(
-            "\r\x1b[2KScanning [{}]: {} folders | {} items checked | {} matched",
-            current_folder, self.folders_scanned, self.files_checked, self.matched
-        );
-        let _ = io::stdout().flush();
+        if self.json {
+            CliEvent::ScanProgress {
+                folder: current_folder,
+                folders_scanned: self.folders_scanned,
+                items_checked: self.files_checked,
+                matched: self.matched,
+            }
+            .emit_json();
+        } else {
+            print!(
+                "\r\x1b[2KScanning [{}]: {} folders | {} items checked | {} matched",
+                current_folder, self.folders_scanned, self.files_checked, self.matched
+            );
+            let _ = io::stdout().flush();
+        }
     }
 
     fn finish(&self) {
-        println!(
-            "\r\x1b[2KScan complete: {} folders, {} items checked, {} matched.",
-            self.folders_scanned, self.files_checked, self.matched
-        );
+        if self.json {
+            CliEvent::ScanComplete {
+                folders_scanned: self.folders_scanned,
+                items_checked: self.files_checked,
+                matched: self.matched,
+            }
+            .emit_json();
+        } else {
+            println!(
+                "\r\x1b[2KScan complete: {} folders, {} items checked, {} matched.",
+                self.folders_scanned, self.files_checked, self.matched
+            );
+        }
     }
 }
 
@@ -108,7 +131,7 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
         let target_file = cli.file.as_deref();
         let stop_on_first = cli.mode == SyncMode::Single;
         let mut matched_items = Vec::new();
-        let mut progress = ScanProgress::new();
+        let mut progress = ScanProgress::new(cli.json);
 
         progress.update("DEVICE");
         scan_recursive(
@@ -124,8 +147,21 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
         )?;
         progress.finish();
 
-                if matched_items.is_empty() {
-            println!("No matching files found on iPhone.");
+        if matched_items.is_empty() {
+            if cli.json {
+                CliEvent::Summary {
+                    mode: &format!("{:?}", cli.mode),
+                    dry_run: cli.dry_run,
+                    processed: 0,
+                    deleted: 0,
+                    kept: 0,
+                    failed: 0,
+                    total: 0,
+                }
+                .emit_json();
+            } else {
+                println!("No matching files found on iPhone.");
+            }
         } else {
             let resources = content.Transfer()?;
             let total = matched_items.len();
@@ -137,8 +173,7 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
             let delete_enabled = cli.mode == SyncMode::Transfer;
 
             for (idx, item) in matched_items.iter().enumerate() {
-                print!("[{} / {}] ", idx + 1, total);
-                let _ = io::stdout().flush();
+                let current = idx + 1;
 
                 match execute_copy(
                     &resources,
@@ -147,62 +182,103 @@ pub fn process_device(device: &IphoneDevice, cli: &Cli) -> Result<()> {
                     cli.dry_run,
                     cli.rename,
                     cli.no_duplicate,
+                    cli.json,
                 ) {
-                    Ok(saved_path) => {
+                    Ok(outcome) => {
                         succeeded += 1;
 
+                        let (base_status, path_ref, bytes_written) = match &outcome {
+                            CopyOutcome::Copied { dest, bytes } => ("copied", Some(dest.as_path()), *bytes),
+                            CopyOutcome::Skipped { existing } => ("skipped", Some(existing.as_path()), 0),
+                            CopyOutcome::DryRunWouldCopy { dest } => ("dry_run", Some(dest.as_path()), item.size),
+                        };
+                        let dest_str = path_ref.map(|p| p.to_string_lossy().into_owned());
+
+                        if !cli.json {
+                            match &outcome {
+                                CopyOutcome::Copied { dest, bytes } => println!("[{} / {}] Verified & saved: {:?} ({} bytes)", current, total, dest, bytes),
+                                CopyOutcome::Skipped { existing } => println!("[{} / {}] Skipping '{}': already exists at {:?}", current, total, item.original_name, existing),
+                                CopyOutcome::DryRunWouldCopy { dest } => println!("[{} / {}] [DRY RUN] Would copy '{}' ({} bytes) -> {:?}", current, total, item.original_name, item.size, dest),
+                            }
+                        }
+
                         if delete_enabled {
+                            let disk_check_path = if cli.dry_run { None } else { path_ref };
                             let can_delete = should_delete_from_iphone(
-                                saved_path.as_deref(),
+                                disk_check_path,
                                 item.date_created.as_deref(),
                                 cli.keep,
                             );
 
                             if !can_delete {
                                 kept += 1;
-                                println!(
-                                    "  -> Keeping '{}' on iPhone (within retention period or unknown date)",
-                                    item.original_name
-                                );
+                                if cli.json {
+                                    CliEvent::FileProgress { current, total, original_name: &item.original_name, destination: dest_str.as_deref(), bytes: bytes_written, status: "kept", message: Some("Within retention period or unknown date") }.emit_json();
+                                } else {
+                                    println!("  -> Keeping '{}' on iPhone (within retention period or unknown date)", item.original_name);
+                                }
                             } else if cli.dry_run {
                                 deleted += 1;
-                                println!(
-                                    "  -> [DRY RUN] Would delete '{}' from iPhone",
-                                    item.original_name
-                                );
+                                if cli.json {
+                                    CliEvent::FileProgress { current, total, original_name: &item.original_name, destination: dest_str.as_deref(), bytes: bytes_written, status: "dry_run_delete", message: Some("Would delete from iPhone after verification") }.emit_json();
+                                } else {
+                                    println!("  -> [DRY RUN] Would delete '{}' from iPhone", item.original_name);
+                                }
                             } else {
                                 match delete_object_from_iphone(&content, &item.object_id) {
                                     Ok(()) => {
                                         deleted += 1;
-                                        println!("  -> Deleted '{}' from iPhone", item.original_name);
+                                        if cli.json {
+                                            CliEvent::FileProgress { current, total, original_name: &item.original_name, destination: dest_str.as_deref(), bytes: bytes_written, status: "deleted", message: None }.emit_json();
+                                        } else {
+                                            println!("  -> Deleted '{}' from iPhone", item.original_name);
+                                        }
                                     }
                                     Err(e) => {
                                         failed += 1;
-                                        eprintln!(
-                                            "  -> [ERROR] Copied '{}' safely, but failed to delete from iPhone: {:#}",
-                                            item.original_name, e
-                                        );
+                                        let err_msg = format!("Copied safely, but delete failed: {:#}", e);
+                                        if cli.json {
+                                            CliEvent::FileProgress { current, total, original_name: &item.original_name, destination: dest_str.as_deref(), bytes: bytes_written, status: "error", message: Some(&err_msg) }.emit_json();
+                                        } else {
+                                            eprintln!("  -> [ERROR] {}: {}", item.original_name, err_msg);
+                                        }
                                     }
                                 }
                             }
+                        } else if cli.json {
+                            CliEvent::FileProgress { current, total, original_name: &item.original_name, destination: dest_str.as_deref(), bytes: bytes_written, status: base_status, message: None }.emit_json();
                         }
                     }
                     Err(e) => {
                         failed += 1;
-                        eprintln!(
-                            "\n[ERROR] Failed to process '{}': {:#}",
-                            item.original_name, e
-                        );
+                        let err_msg = format!("{:#}", e);
+                        if cli.json {
+                            CliEvent::FileProgress { current, total, original_name: &item.original_name, destination: None, bytes: 0, status: "error", message: Some(&err_msg) }.emit_json();
+                        } else {
+                            eprintln!("\n[ERROR] Failed to process '{}': {}", item.original_name, err_msg);
+                        }
                     }
                 }
             }
 
-            println!(
-                "\nFinished {:?} mode: {} processed, {} deleted from iPhone, {} kept on iPhone, {} failed (total matched: {}).",
-                cli.mode, succeeded, deleted, kept, failed, total
-            );
+            if cli.json {
+                CliEvent::Summary {
+                    mode: &format!("{:?}", cli.mode),
+                    dry_run: cli.dry_run,
+                    processed: succeeded,
+                    deleted,
+                    kept,
+                    failed,
+                    total,
+                }
+                .emit_json();
+            } else {
+                println!(
+                    "\nFinished {:?} mode: {} processed, {} deleted from iPhone, {} kept on iPhone, {} failed (total matched: {}).",
+                    cli.mode, succeeded, deleted, kept, failed, total
+                );
+            }
         }
-
 
         drop(keys_to_read);
         drop(properties);
@@ -336,6 +412,11 @@ fn scan_recursive(
     Ok(())
 }
 
+pub enum CopyOutcome {
+    Copied { dest: PathBuf, bytes: u64 },
+    Skipped { existing: PathBuf },
+    DryRunWouldCopy { dest: PathBuf },
+}
 
 /// Streams a single `MediaItem` to a temporary `.part` file, verifies its byte count
 /// against `WPD_OBJECT_SIZE`, resolves its final filename, and commits it to disk.
@@ -346,7 +427,8 @@ fn execute_copy(
     dry_run: bool,
     rename: bool,
     no_duplicate: bool,
-) -> Result<Option<PathBuf>> {
+    json: bool,
+) -> Result<CopyOutcome> {
     // 1. Pre-check before streaming
     let pre_check = resolve_destination_path(
         output_dir,
@@ -358,29 +440,24 @@ fn execute_copy(
     );
 
     if let DestinationAction::SkipExisting(existing_path) = &pre_check {
-        println!(
-            "Skipping '{}': already exists at {:?}",
-            item.original_name, existing_path
-        );
-        return Ok(Some(existing_path.clone()));
+        return Ok(CopyOutcome::Skipped {
+            existing: existing_path.clone(),
+        });
     }
 
     if dry_run {
         if let DestinationAction::Write(preview_dest) = pre_check {
-            println!(
-                "[DRY RUN] Would copy '{}' ({} bytes) -> {:?}",
-                item.original_name, item.size, preview_dest
-            );
+            return Ok(CopyOutcome::DryRunWouldCopy { dest: preview_dest });
         }
-        return Ok(None);
     }
 
     fs::create_dir_all(output_dir)
         .with_context(|| format!("Failed to create output directory {:?}", output_dir))?;
 
-    // Ensure part_path is defined here
     let part_path = output_dir.join(format!("{}.part", item.original_name));
-    println!("Copying '{}' ({} bytes)...", item.original_name, item.size);
+    if !json {
+        println!("Copying '{}' ({} bytes)...", item.original_name, item.size);
+    }
 
     let obj_id_hstring = HSTRING::from(&item.object_id);
     let mut optimal_buffer_size: u32 = 0;
@@ -400,7 +477,7 @@ fn execute_copy(
     let buf_len = if optimal_buffer_size > 0 {
         optimal_buffer_size as usize
     } else {
-        262_144
+        262_144 // 256 KB fallback buffer
     };
 
     let mut buffer = vec![0u8; buf_len];
@@ -459,20 +536,17 @@ fn execute_copy(
     match final_action {
         DestinationAction::SkipExisting(existing_path) => {
             let _ = fs::remove_file(&part_path);
-            println!(
-                "Skipping '{}': EXIF target already exists at {:?}",
-                item.original_name, existing_path
-            );
-            Ok(Some(existing_path))
+            Ok(CopyOutcome::Skipped {
+                existing: existing_path,
+            })
         }
         DestinationAction::Write(dest_path) => {
             fs::rename(&part_path, &dest_path)
                 .with_context(|| format!("Failed to rename {:?} to {:?}", part_path, dest_path))?;
-            println!(
-                "Verified & saved: {:?} ({} bytes)",
-                dest_path, total_written
-            );
-            Ok(Some(dest_path))
+            Ok(CopyOutcome::Copied {
+                dest: dest_path,
+                bytes: total_written,
+            })
         }
     }
 }

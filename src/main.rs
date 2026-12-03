@@ -1,3 +1,7 @@
+//! `rust-bucket-sync` — A Windows CLI utility for scanning, copying, syncing,
+//! and safely transferring photos and videos from an iPhone to a PC via WPD.
+
+pub mod events;
 mod iphone;
 mod models;
 
@@ -5,6 +9,7 @@ use anyhow::{bail, Result};
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 
+/// Defines the operational workflow for handling media discovered on the iPhone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SyncMode {
     /// Copy selected or new files without deleting from iPhone
@@ -51,8 +56,15 @@ pub struct Cli {
     /// Retain recent photos on iPhone during --mode transfer (1m, 6m, 1y, 2y)
     #[arg(long, value_enum)]
     pub keep: Option<KeepPeriod>,
+
+    /// Emit newline-delimited JSON events to stdout for GUI subprocess wrappers
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+
 }
 
+/// Specifies the minimum age a photo or video must reach before `--mode transfer`
+/// is permitted to delete it from the iPhone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum KeepPeriod {
     /// Keep photos from the last 1 month on iPhone
@@ -69,32 +81,62 @@ pub enum KeepPeriod {
     TwoYears,
 }
 
-fn main() -> Result<()> {
+/// Parses CLI arguments, validates mode requirements, detects connected iPhones,
+/// and initiates the WPD media processing pipeline.
+fn main() {
     let cli = Cli::parse();
+    let json_mode = cli.json;
 
+    if let Err(err) = run(cli) {
+        if json_mode {
+            events::CliEvent::FatalError {
+                message: &format!("{:#}", err),
+            }
+            .emit_json();
+        } else {
+            eprintln!("Error: {:#}", err);
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
     if cli.mode == SyncMode::Single && cli.file.is_none() {
         bail!("--file <FILENAME> is required when using --mode single (e.g., --file IMG_0001.HEIC)");
     }
 
-    if cli.dry_run {
+    if !cli.json && cli.dry_run {
         println!("[DRY RUN] No files will be copied or deleted.\n");
     }
 
     let devices = iphone::device::detect_devices()?;
-    println!("Found {} device(s)\n", devices.len());
 
     let Some(device) = devices.first() else {
-        println!("No iPhone detected. Make sure it is unlocked and trusted.");
+        if cli.json {
+            events::CliEvent::FatalError {
+                message: "No iPhone detected. Ensure it is unlocked and trusted.",
+            }
+            .emit_json();
+        } else {
+            println!("No iPhone detected. Make sure it is unlocked and trusted.");
+        }
         return Ok(());
     };
 
-    println!("Name      : {}", device.name);
-    println!("Device ID : {}\n", device.device_id);
-    println!("Running in {:?} mode -> output: {:?}\n", cli.mode, cli.output);
+    if cli.json {
+        events::CliEvent::DeviceConnected {
+            name: &device.name,
+            device_id: &device.device_id,
+        }
+        .emit_json();
+    } else {
+        println!("Found {} device(s)\n", devices.len());
+        println!("Name      : {}", device.name);
+        println!("Device ID : {}\n", device.device_id);
+        println!("Running in {:?} mode -> output: {:?}\n", cli.mode, cli.output);
+    }
 
-    // Next: pass `&cli` (or a TransferConfig struct) into your scanner/transfer pipeline
     iphone::content::process_device(device, &cli)?;
-
-
     Ok(())
 }
+
