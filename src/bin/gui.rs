@@ -63,6 +63,7 @@ struct SyncApp {
     dry_run: bool,
 
     is_running: bool,
+    show_confirm_modal: bool,
     status_text: String,
     progress_fraction: f32,
     logs: Vec<String>,
@@ -96,6 +97,7 @@ impl Default for SyncApp {
             no_duplicate: true,
             dry_run: true,
             is_running: false,
+            show_confirm_modal: false,
             status_text: "Ready".to_string(),
             progress_fraction: 0.0,
             logs: Vec::new(),
@@ -307,6 +309,42 @@ impl eframe::App for SyncApp {
             ui.heading("Rust Bucket Sync");
             ui.add_space(6.0);
 
+
+            if self.show_confirm_modal {
+            egui::Window::new("Confirm Permanent Deletion")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let retention_msg = match self.keep.as_str() {
+                        "1m" => "Photos older than 1 month will be deleted from your iPhone.",
+                        "6m" => "Photos older than 6 months will be deleted from your iPhone.",
+                        "1y" => "Photos older than 1 year will be deleted from your iPhone.",
+                        "2y" => "Photos older than 2 years will be deleted from your iPhone.",
+                        _ => "ALL transferred photos will be deleted from your iPhone (no retention filter selected).",
+                    };
+
+                    ui.label(
+                        egui::RichText::new("Warning: Transfer mode permanently deletes photos from your iPhone after verifying them on your PC.")
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(retention_msg);
+                    ui.label(format!("Destination: {}", self.output_dir));
+                    ui.add_space(12.0);
+
+                    ui.horizontal(|ui| {
+                        if ui.button("Yes, Start Transfer").clicked() {
+                            self.show_confirm_modal = false;
+                            self.start_sync(ctx);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_confirm_modal = false;
+                        }
+                    });
+                });
+        }
+
             // --- Output Folder Row ---
             ui.horizontal(|ui| {
                 ui.label("Output Folder:");
@@ -416,7 +454,11 @@ impl eframe::App for SyncApp {
                     .add_enabled(!self.is_running, egui::Button::new("Start"))
                     .clicked()
                 {
-                    self.start_sync(ctx);
+                    if self.mode == "transfer" && !self.dry_run {
+                        self.show_confirm_modal = true;
+                    } else {
+                        self.start_sync(ctx);
+                    }
                 }
                 if ui
                     .add_enabled(self.is_running, egui::Button::new("Cancel"))
